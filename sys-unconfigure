@@ -88,6 +88,22 @@ host_cleanup() {
     rm -rf /var/lib/rpm-ostree/*
   fi
 
+  if command -v snapper >/dev/null 2>&1; then
+    log "Removing snapper snapshots..."
+    while IFS= read -r config; do
+      [[ -z "${config}" ]] && continue
+      local snap_numbers
+      mapfile -t snap_numbers < <(
+        snapper --machine-readable csv -c "${config}" list 2>/dev/null \
+          | tail -n +2 | cut -d, -f2 | grep -v '^0$'
+      )
+      if (( ${#snap_numbers[@]} > 0 )); then
+        log "Deleting ${#snap_numbers[@]} snapshot(s) from snapper config '${config}'..."
+        snapper -c "${config}" delete "${snap_numbers[@]}" || true
+      fi
+    done < <(snapper --machine-readable csv list-configs 2>/dev/null | tail -n +2 | cut -d, -f1)
+  fi
+
   log "Clearing Chrony state..."
   rm -f /var/lib/chrony/drift
   rm -f /var/lib/chrony/rtc

@@ -82,6 +82,13 @@ removes:
   since those are whole-directory `rm -rf */` wipes worth guarding
   visibly. Systemd-boot random seed and boot entries are likewise gated
   on `/boot/loader` existing — GRUB hosts have nothing there to remove.
+  If `snapper` is on `PATH`, every configured snapper config (`snapper
+  --machine-readable csv list-configs`) has all of its snapshots deleted
+  (`snapper -c <config> delete <numbers...>`), skipping snapshot `0` —
+  that number is the pseudo-entry for current live state, not a real
+  snapshot, and `snapper delete` rejects it anyway. This uses snapper's
+  own CLI rather than deleting `.snapshots/` directly, so btrfs
+  subvolumes and snapper's own bookkeeping stay consistent.
 
 When adding a new cleanup step for a tool or path that isn't universal
 across systemd distros, follow the existing pattern: gate it behind an

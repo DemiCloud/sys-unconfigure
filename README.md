@@ -49,7 +49,7 @@ at anything you care about.
 | Network state | systemd-networkd config, DHCP lease files |
 | Logs | `/var/log/*` truncated in place, systemd journal rotated and vacuumed |
 | Daemon state | Chrony drift/RTC files, systemd timesync clock, systemd random-seed, coredumps, linger state, catalog database, `machine-info` |
-| Distro-specific (no-op elsewhere) | YaST logs (openSUSE), `transactional-update` state (openSUSE MicroOS/Aeon), `rpm-ostree` state (Fedora Silverblue/CoreOS), systemd-boot random seed and boot entries |
+| Distro-specific (no-op elsewhere) | YaST logs (openSUSE), `transactional-update` state (openSUSE MicroOS/Aeon), `rpm-ostree` state (Fedora Silverblue/CoreOS), systemd-boot random seed and boot entries, all snapper snapshots across every configured snapper config (if `snapper` is installed) |
 
 ## Why it shuts the host down
 
