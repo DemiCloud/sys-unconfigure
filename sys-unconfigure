@@ -1,8 +1,20 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # This script unconfigures a Linux host for use as a VM or container template.
 
-set -euo pipefail
+set -u
 
+# Writes a timestamped message to stderr.
+err() {
+  printf '[%(%Y-%m-%dT%H:%M:%S%z)T] %s\n' -1 "$1" >&2
+}
+
+# Writes a timestamped error message to stderr, then exits with failure.
+die() {
+  err "$1"
+  exit 1
+}
+
+# Clears the invoking shell's history. Only effective if this script is sourced.
 local_cleanup() {
   echo "Clearing shell history..."
 
@@ -13,33 +25,40 @@ local_cleanup() {
 
   # Clear in-memory history and write an empty file
   history -c
-  history -w
+  history -w || err "failed to write empty history file"
 
   # Remove the temporary history file and disable future history
-  rm -f "${HISTFILE}"
+  rm -f "${HISTFILE}" || err "failed to remove temporary history file"
   unset HISTFILE
 }
 
-
+# Strips host-identity and history state, then shuts the host down. Must run as root.
+# caller_shell_pid, if set, is the PID of the shell that invoked this script directly
+# (not sourced); it gets killed at the very end (see bottom of this function for why).
 host_cleanup() {
+  local caller_shell_pid="${1:-}"
+
+  # Skips the timestamp under init (e.g. a systemd unit), whose journal already adds one.
   log() {
     local string="$1"
-    if (( PPID == 1 )); then
-      printf "%s\n" "%s" "${string}"
+    if ((PPID == 1)); then
+      printf "%s\n" "${string}"
     else
-      printf "[%s] %s\n" "$(date --iso-8601=seconds)" "${string}"
+      printf '[%(%Y-%m-%dT%H:%M:%S%z)T] %s\n' -1 "${string}"
     fi
   }
 
   log "Starting system image clean..."
 
+  # Avoid literal globs being passed through when a pattern matches nothing
+  shopt -s nullglob
+
   # Paths and patterns to remove (globs intentional)
   local removed=(
     "/etc/systemd/network/*"
     "/var/lib/systemd/network/*lease"
-    "/etc/ssh/ssh_host*"
     "/var/lib/systemd/random-seed"
-    "/var/log/YaST2"  # openSUSE-specific; no-op elsewhere since the path won't exist
+    "/var/log/YaST2" # openSUSE-specific; no-op elsewhere since the path won't exist
     "/tmp/*"
     "/root/.viminfo"
     "/root/.bash_history"
@@ -49,30 +68,30 @@ host_cleanup() {
   for path in "${removed[@]}"; do
     log "Removing ${path}..."
     # shellcheck disable=SC2086 # intentional glob expansion
-    rm -rf ${path}
+    rm -rf ${path} || err "failed to remove ${path}"
   done
 
   log "Removing user histories from /home..."
-  find /home -name ".bash_history" -exec rm -f {} \;
-  find /home -name ".viminfo" -exec rm -f {} \;
-  find /home -name ".nmcli-history" -exec rm -f {} \;
+  find /home -name ".bash_history" -exec rm -f {} \; || err "failed to remove some .bash_history files"
+  find /home -name ".viminfo" -exec rm -f {} \; || err "failed to remove some .viminfo files"
+  find /home -name ".nmcli-history" -exec rm -f {} \; || err "failed to remove some .nmcli-history files"
 
   log "Clearing machine ID..."
-  : > /etc/machine-id
+  : >/etc/machine-id || err "failed to clear /etc/machine-id"
 
   log "Ensuring SSH host keys are removed..."
-  rm -f /etc/ssh/ssh_host_*
+  rm -f /etc/ssh/ssh_host_* || err "failed to remove SSH host keys"
 
   log "Resetting hostname to 'localhost'..."
-  echo "localhost" > /etc/hostname
+  echo "localhost" >/etc/hostname || err "failed to reset /etc/hostname"
 
   log "Removing resolv.conf and cleaning hosts..."
-  rm -f /etc/resolv.conf
+  rm -f /etc/resolv.conf || err "failed to remove /etc/resolv.conf"
   # Remove only the dynamic hostname entry (127.0.1.1), keep localhost
-  sed -i '/^127\.0\.1\.1/d' /etc/hosts
+  sed -i '/^127\.0\.1\.1/d' /etc/hosts || err "failed to clean /etc/hosts"
 
   log "Truncating logs in /var/log..."
-  find /var/log -type f -exec truncate --size=0 {} \;
+  find /var/log -type f -exec truncate --size=0 {} \; || err "failed to truncate some logs"
 
   log "Rotating and vacuuming systemd journal..."
   journalctl --rotate || true
@@ -80,12 +99,12 @@ host_cleanup() {
 
   if [[ -d /var/lib/transactional-update ]]; then
     log "Cleaning transactional-update state..."
-    rm -rf /var/lib/transactional-update/*
+    rm -rf /var/lib/transactional-update/* || err "failed to clean transactional-update state"
   fi
 
   if [[ -d /var/lib/rpm-ostree ]]; then
     log "Cleaning rpm-ostree state..."
-    rm -rf /var/lib/rpm-ostree/*
+    rm -rf /var/lib/rpm-ostree/* || err "failed to clean rpm-ostree state"
   fi
 
   if command -v snapper >/dev/null 2>&1; then
@@ -94,10 +113,10 @@ host_cleanup() {
       [[ -z "${config}" ]] && continue
       local snap_numbers
       mapfile -t snap_numbers < <(
-        snapper --machine-readable csv -c "${config}" list 2>/dev/null \
-          | tail -n +2 | cut -d, -f2 | grep -v '^0$'
+        snapper --machine-readable csv -c "${config}" list 2>/dev/null |
+          tail -n +2 | cut -d, -f2 | grep -v '^0$'
       )
-      if (( ${#snap_numbers[@]} > 0 )); then
+      if ((${#snap_numbers[@]} > 0)); then
         log "Deleting ${#snap_numbers[@]} snapshot(s) from snapper config '${config}'..."
         snapper -c "${config}" delete "${snap_numbers[@]}" || true
       fi
@@ -105,48 +124,63 @@ host_cleanup() {
   fi
 
   log "Clearing Chrony state..."
-  rm -f /var/lib/chrony/drift
-  rm -f /var/lib/chrony/rtc
-  rm -f /var/lib/chrony/chrony.drift
+  rm -f /var/lib/chrony/drift || err "failed to remove chrony drift file"
+  rm -f /var/lib/chrony/rtc || err "failed to remove chrony rtc file"
+  rm -f /var/lib/chrony/chrony.drift || err "failed to remove chrony.drift file"
 
   log "Removing systemd timesync clock..."
-  rm -f /var/lib/systemd/timesync/clock
+  rm -f /var/lib/systemd/timesync/clock || err "failed to remove timesync clock"
 
   log "Removing systemd random-seed save file..."
-  rm -f /var/lib/systemd/random-seed.save
+  rm -f /var/lib/systemd/random-seed.save || err "failed to remove random-seed.save"
 
   log "Removing systemd coredumps..."
-  rm -rf /var/lib/systemd/coredump/*
+  rm -rf /var/lib/systemd/coredump/* || err "failed to remove coredumps"
 
   log "Removing lingering user sessions..."
-  rm -rf /var/lib/systemd/linger/*
+  rm -rf /var/lib/systemd/linger/* || err "failed to remove linger state"
 
   log "Removing machine-info..."
-  rm -f /etc/machine-info
+  rm -f /etc/machine-info || err "failed to remove /etc/machine-info"
 
   log "Removing systemd catalog database..."
-  rm -f /var/lib/systemd/catalog/database
+  rm -f /var/lib/systemd/catalog/database || err "failed to remove catalog database"
 
   if [[ -d /boot/loader ]]; then
     log "Removing systemd-boot random seed..."
-    rm -f /boot/loader/random-seed
+    rm -f /boot/loader/random-seed || err "failed to remove systemd-boot random seed"
   fi
 
   if [[ -d /boot/loader/entries ]]; then
     log "Cleaning bootloader entries..."
-    rm -f /boot/loader/entries/*.conf
+    rm -f /boot/loader/entries/*.conf || err "failed to clean bootloader entries"
   fi
 
   log "System cleaned for template freeze."
+  log "Press Ctrl+C now to abort before shutdown."
   for i in {5..1}; do
     log "Shutting down in ${i}..."
     sleep 1
   done
 
   log "Shutting down now."
-  shutdown -fP now
+  shutdown -fP now || die "failed to shut down the system"
+
+  # shutdown hands off to the init system and returns before the box actually
+  # powers off. If this script wasn't sourced, the shell that invoked it is
+  # still alive during that window with its normal HISTFILE intact, and can
+  # write "sudo .../sys-unconfigure" straight back into the history file just
+  # deleted above (e.g. via PROMPT_COMMAND, or its own exit-time history
+  # flush) before the machine actually halts. Kill it now, after everything
+  # else is done, so it never gets that chance. Guard against PID 1 in case
+  # this ran under a non-shell parent (e.g. a systemd unit) with nothing to
+  # kill.
+  if [[ -n "${caller_shell_pid}" ]] && ((caller_shell_pid > 1)); then
+    kill -9 "${caller_shell_pid}" 2>/dev/null || true
+  fi
 }
 
+# Picks the first available privilege-escalation tool, if any.
 get_escalation_command() {
   if command -v sudo >/dev/null 2>&1; then
     echo "sudo"
@@ -155,35 +189,46 @@ get_escalation_command() {
   elif command -v pkexec >/dev/null 2>&1; then
     echo "pkexec"
   elif command -v su >/dev/null 2>&1; then
-    echo "su -c"
+    echo "su"
   else
     echo ""
   fi
 }
 
+# Runs host_cleanup as root, escalating privileges first if needed.
+# caller_shell_pid is forwarded to host_cleanup; see its definition for why.
 main() {
-  # Detect whether script is sourced
-  if ! (return 0 2>/dev/null); then
-    echo "Re-invoking script via source to clear shell history..."
-    exec bash -c "source \"$0\""
-  fi
-
-  local_cleanup
-
-  if [[ "$(id -u)" -eq 0 ]]; then
+  if ((EUID == 0)); then
     echo "Already running as root."
-    host_cleanup
+    host_cleanup "${caller_shell_pid}"
   else
     local escalation_cmd
     escalation_cmd="$(get_escalation_command)"
     if [[ -z "${escalation_cmd}" ]]; then
-      echo "No supported privilege escalation tool found. Please run as root."
-      exit 1
+      die "No supported privilege escalation tool found; please run as root."
     fi
     echo "Using '${escalation_cmd}' to escalate privileges..."
-    # shellcheck disable=SC2016 # literal function body is intentional
-    ${escalation_cmd} bash -c "$(declare -f host_cleanup); host_cleanup"
+    # host_cleanup runs in its own bash invocation, so err/die must be spliced in too.
+    local cleanup_script
+    cleanup_script="$(declare -f host_cleanup err die); host_cleanup ${caller_shell_pid}"
+    if [[ "${escalation_cmd}" == "su" ]]; then
+      # su -c takes one command string; -s /bin/bash pins the shell in case root's isn't bash.
+      su -s /bin/bash -c "${cleanup_script}" || die "host_cleanup failed (escalated via su)"
+    else
+      "${escalation_cmd}" bash -c "${cleanup_script}" || die "host_cleanup failed (escalated via ${escalation_cmd})"
+    fi
   fi
 }
+
+# Only local_cleanup depends on sourcing (see above); host_cleanup runs either way.
+# If not sourced, host_cleanup kills this shell once cleanup finishes instead
+# (see host_cleanup for why), so record its PID while it's still "$PPID" here.
+caller_shell_pid=""
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  err "not sourced; this shell will be terminated once cleanup finishes instead of having its history cleared in place (source \"$0\" instead to keep this shell alive)"
+  caller_shell_pid="${PPID}"
+else
+  local_cleanup
+fi
 
 main "$@"

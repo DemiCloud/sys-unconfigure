@@ -18,20 +18,28 @@ script is safe to run unmodified across distros.
 
 ## Usage
 
-```bash
-sudo ./sys-unconfigure
-```
-
-Or, without root, let it escalate itself:
+Sourcing is optional — either form works, with or without `sudo`:
 
 ```bash
-./sys-unconfigure
+./sys-unconfigure         # host cleanup; this shell is terminated once it's done
+sudo ./sys-unconfigure    # same, already root
+source ./sys-unconfigure  # host cleanup; this shell's history is cleared in place instead
 ```
+
+A child process (i.e. running it as `./sys-unconfigure`) can never reach back
+into its parent shell's history. Left alive, that shell would still have its
+normal history file intact a few seconds later when the machine actually
+powers off — long enough to write the very `sys-unconfigure` invocation back
+to disk (e.g. via `PROMPT_COMMAND`, or its own exit-time history flush). So
+if you don't source it, the script kills that shell once cleanup finishes
+instead. Source it if you'd rather the shell survive, with its history
+cleared in place.
 
 The script:
 
-1. Clears the *invoking* shell's history first, so the command that ran it
-   never ends up in a history file.
+1. If sourced, clears the *invoking* shell's history first, so the command
+   that ran it never ends up in a history file. If not sourced, that shell
+   is terminated at the very end instead (see above).
 2. Escalates to root if needed (`sudo`, `doas`, `pkexec`, or `su`, in that
    order — whichever is found first).
 3. Cleans the host (see below), then **shuts it down**.
