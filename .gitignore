@@ -1,0 +1,7 @@
+# Scratch directory
+/scratch/
+
+# Editor/OS junk
+*.swp
+*.swo
+.DS_Store
