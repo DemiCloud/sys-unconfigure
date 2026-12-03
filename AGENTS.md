@@ -29,7 +29,7 @@ then shuts the host down. It is distro-agnostic: no assumptions beyond systemd.
 
 - `sys-unconfigure` - the whole script, self-contained, no build step
 - `test/sys-unconfigure.bats` - bats suite
-- `README.md` - user docs; `scratch/` - gitignored throwaway
+- `README.md` - user docs; `.scratch/` - gitignored throwaway
 
 ## Bash rules
 
