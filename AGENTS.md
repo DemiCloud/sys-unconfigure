@@ -49,3 +49,4 @@ then shuts the host down. It is distro-agnostic: no assumptions beyond systemd.
 | Adding a cleanup step or helper, or touching `kill`/`shutdown` | docs/dev/pitfalls.md |
 | Writing or changing tests | docs/dev/testing.md |
 | Style examples, doc wording rules | docs/dev/conventions.md |
+| Cutting a release or tagging | docs/dev/release.md |
